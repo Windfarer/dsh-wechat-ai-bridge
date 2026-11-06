@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import { Bridge, formatPrompt } from '../lib/bridge.js';
 import { emptyState } from '../lib/state.js';
@@ -433,4 +436,42 @@ test('a failed group @ mention is retried without the mention instead of losing 
     assert.equal(store.data.stats.replies, 1);
     assert.equal(store.data.stats.errors, 0);
   });
+});
+
+test('incoming chat images are mirrored into the workspace for sandboxed tools', async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const data = Buffer.from('workspace image bytes');
+  const image = item({
+    type: 3, local_id: 'img-42', create_time: now - 1, text: '',
+    image_block: { data: data.toString('base64'), mimeType: 'image/jpeg' },
+  }).message;
+  const prompts = [];
+  const { bridge, store, logs } = fixture({
+    async searchContacts() { return { contacts: [profile] }; },
+    async recentMedia() { return { messages: [image] }; },
+    async sendText() { return { status: 'executed', completed: true }; },
+  });
+  bridge.identityResolved = true;
+  bridge.ctx.attachments = { async saveImages(images) {
+    return images.map(() => 'test-image-attachment');
+  } };
+  const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wechat-image-workspace-'));
+  bridge.ensureAgent = async () => ({ sessionId: 'test-session', acceptsImages: true, workspaceDir, handle: { agent: {
+    followup({ content }) { prompts.push(content); },
+    async whenIdle() { bridge.lastAssistantText.set('test-session', '测试回复'); },
+  } } });
+  try {
+    bridge.rememberImage(group, image);
+    await bridge.runBatch(group, [item({
+      type: 1, create_time: now, text: '@测试机器人 看一下',
+    }, true)], bridge.pauseGeneration);
+    const target = path.join(workspaceDir, 'incoming', 'image-img-42.jpeg');
+    assert.deepEqual(fs.readFileSync(target), data);
+    const text = prompts[0].filter(block => block.type === 'text').map(block => block.text).join('\n');
+    assert.match(text, /保存到了工作区：incoming\/image-img-42\.jpeg/);
+    assert.equal(store.data.stats.errors, 0);
+    assert.deepEqual(logs, []);
+  } finally {
+    fs.rmSync(workspaceDir, { recursive: true, force: true });
+  }
 });
