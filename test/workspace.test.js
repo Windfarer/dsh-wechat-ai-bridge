@@ -922,7 +922,7 @@ test('settings expose the mode without credentials and reject invalid enum value
   let route;
   let edited;
   const ctx = {
-    connection: { requestRejection() {} },
+    connection: { allowsRemoteAuthorities: false },
     webServer: { register(value) { route = value; } },
     configEditor: {
       entries: () => [{ options: { id: 'wechat-ai-bridge', name: 'dsh-wechat-ai-bridge' } }],
@@ -930,6 +930,7 @@ test('settings expose the mode without credentials and reject invalid enum value
     },
   };
   registerSettingsRoute(ctx, bridge, config, logger);
+  assert.equal(route.auth, 'required');
   const request = async (method, values) => {
     const req = Readable.from(values === undefined ? [] : [Buffer.from(JSON.stringify({ values }))]);
     req.method = method;
@@ -961,6 +962,30 @@ test('settings expose the mode without credentials and reject invalid enum value
   assert.equal(edited.tts.baseUrl, tts.baseUrl);
   assert.equal(edited.tts.enabled, true);
   assert.equal(Object.hasOwn(edited.tts, 'apiKey'), false);
+});
+
+test('settings route still honors a legacy requestRejection gate', async t => {
+  const { bridge, config } = fixture(t);
+  let route;
+  const ctx = {
+    connection: { requestRejection: () => 401 },
+    webServer: { register(value) { route = value; } },
+    configEditor: {
+      entries: () => [{ options: { id: 'wechat-ai-bridge', name: 'dsh-wechat-ai-bridge' } }],
+      async edit() {},
+    },
+  };
+  registerSettingsRoute(ctx, bridge, config, logger);
+  const req = Readable.from([]);
+  req.method = 'GET';
+  let code;
+  let ended = false;
+  await route.handler(req, {
+    writeHead(value) { code = value; },
+    end() { ended = true; },
+  });
+  assert.equal(code, 401);
+  assert.equal(ended, true);
 });
 
 test('missing tools in an explicit allowlist are reported at startup', () => {
