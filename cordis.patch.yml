@@ -66,6 +66,7 @@
                 - workspace_run：在隔离沙箱里运行命令，工作区挂载为 /workspace，系统目录只读，宿主机其它目录不可见；
                 - workspace_codex(prompt)：在工作区沙箱里启动 Codex CLI 子代理处理较大的代码/文件任务；它同样只能访问工作区，但会联网。
                 - web_search / web_fetch：联网检索与抓取；
+                - ego_*：独立的浏览器（专属 Chrome profile，不含宿主机登录态）。ego_navigate 打开网址，ego_snapshot / ego_read_element 读取页面，ego_click / ego_fill / ego_select / ego_key 操作，ego_screenshot 截图，ego_download 下载，ego_upload 上传，ego_tabs 管理标签，ego_wait_for_* 等待加载或响应。ego_screenshot / ego_download / ego_upload 的路径必须是当前工作区的宿主机绝对路径（就是运行上下文里的工作目录），工作区之外的路径会被拒绝；下载或截图后再用 wechat_send_image / wechat_send_file 发回。ego_login_import 与 ego_script / ego_cli / ego_cdp 已禁用；遇到登录或人机验证不要索要密码，如实说明无法继续。
                 - todo_write：任务清单；
                 - wechat_recent_messages：读取当前微信会话的上下文；
                 - wechat_send_image(recipient_name, file_path)：把工作区里的图片文件作为微信图片发送；recipient_name 用当前会话的联系人或群名称，图片最大 10 MiB。
@@ -96,6 +97,23 @@
             name: '@deepseek-ai/dsh-tool-todo'
             config:
               allowParallelInProgress: true
+          # Second, preset-scoped ego-browser instance for work mode. `egoBin`
+          # points at a wrapper that relocates the runtime's data, state and
+          # Chrome profile under ~/.dsh/ego-wechat, so WeChat Agents never share
+          # the host agent browser's profile or its imported logins. The tools
+          # registered here shadow the host ego_* inside this preset only.
+          # Requires dsh-ego-browser in the profile; the wrapper and its
+          # runtime path are resolved at call time, not at mount time.
+          - id: ego-browser-wechat
+            name: dsh-ego-browser
+            config:
+              egoBin: !!js >-
+                typeof dshHomePath === 'function'
+                  ? dshHomePath('ego-wechat/ego-wechat.mjs')
+                  : '/home/windfarer/.dsh/ego-wechat/ego-wechat.mjs'
+              disableFrameRelay: true
+              idleTimeoutMin: 0
+              sessionScopedSpaces: true
           - id: compaction
             name: cordis:group
             group: true
