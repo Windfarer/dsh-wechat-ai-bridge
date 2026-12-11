@@ -51,21 +51,36 @@ function fixture(t, options = {}) {
     agents: {
       get: id => live.get(id),
       currentInitiator: () => undefined,
-      async create({ sessionId, meta, setup }) {
+      async create({ sessionId, meta, setup, agentOptions, recordedModel }) {
         const tools = new Map();
         let restriction;
         let guard;
         await setup({ tools: { register: tool => tools.set(tool.name, tool),
           restrict(value) { restriction = value; }, guard(value) { guard = value; } } });
-        const handle = { agent: { id: sessionId, session: { id: sessionId, header: meta } }, tools, restriction, guard,
-          async dispose() { live.delete(sessionId); } };
+        const handle = { agent: { id: sessionId, session: { id: sessionId, header: meta },
+          model: {
+            current: () => handle.recordedModel,
+            select(selection) {
+              handle.recordedModel = selection;
+              handle.modelSelections.push(selection);
+            },
+          } }, tools, restriction, guard,
+        // DSH falls back to agentOptions only until the session records a route.
+        recordedModel: recordedModel ?? (agentOptions?.provider && agentOptions?.model
+          ? { provider: agentOptions.provider, model: agentOptions.model,
+            ...agentOptions.reasoningEffort ? { reasoningEffort: agentOptions.reasoningEffort } : {} }
+          : undefined),
+        modelSelections: [],
+        async dispose() { live.delete(sessionId); } };
         live.set(sessionId, handle);
         return handle;
       },
       async resume({ resumeSessionId, ...options }) {
         const snapshot = snapshots.get(resumeSessionId);
         if (!snapshot) throw new Error('Missing session');
-        return this.create({ ...options, sessionId: resumeSessionId, meta: snapshot.header });
+        // Real resume resolves the model from the persisted request history,
+        // never from the new agentOptions.
+        return this.create({ ...options, sessionId: resumeSessionId, meta: snapshot.header, recordedModel: snapshot.model });
       },
     },
     agentPresets: { async mount() {} },
@@ -444,6 +459,42 @@ test('agents create and resume in their chat workspace with scoped file tools', 
   const resumed = await bridge.ensureAgent(contactA);
   assert.equal(resumed.sessionId, a.sessionId);
   assert.equal(resumed.workspaceDir, a.workspaceDir);
+});
+
+test('an explicitly configured model is recorded on resumed sessions', async t => {
+  const { bridge, snapshots, config } = fixture(t);
+  const first = await bridge.ensureAgent(contactA);
+  // A session created before the config change still records its old route;
+  // DSH then prefers that history over the new agentOptions on resume.
+  snapshots.set(first.sessionId, {
+    header: first.handle.agent.session.header,
+    model: { provider: 'deepseek-account', model: 'deepseek-flash', reasoningEffort: 'high' },
+  });
+  await bridge.disposeEntry(contactA.username, first);
+  const resumed = await bridge.ensureAgent(contactA);
+  assert.equal(resumed.sessionId, first.sessionId);
+  const expected = { provider: config.model.provider, model: config.model.model,
+    ...config.model.reasoningEffort ? { reasoningEffort: config.model.reasoningEffort } : {} };
+  assert.deepEqual(resumed.handle.modelSelections, [expected]);
+});
+
+test('configured model selection is idempotent and only overrides an explicit route', t => {
+  const { bridge } = fixture(t, { model: { provider: 'halo', model: 'qwen4-35b-a3b', reasoningEffort: 'high' } });
+  const selections = [];
+  const handleFor = current => ({ agent: { model: {
+    current: () => current,
+    select: selection => selections.push(selection),
+  } } });
+  bridge.applyConfiguredModel(handleFor({ provider: 'deepseek-account', model: 'deepseek-flash' }), bridge.config.model, 'session-1');
+  assert.deepEqual(selections, [{ provider: 'halo', model: 'qwen4-35b-a3b', reasoningEffort: 'high' }]);
+  // An equal route is a no-op, so a chatty session does not grow selection events.
+  bridge.applyConfiguredModel(handleFor({ provider: 'halo', model: 'qwen4-35b-a3b', reasoningEffort: 'high' }), bridge.config.model, 'session-1');
+  assert.equal(selections.length, 1);
+  // Without an explicit plugin route a session keeps its own recorded choice.
+  const plain = fixture(t).bridge;
+  plain.config.model = { provider: '', model: '' };
+  plain.applyConfiguredModel(handleFor({ provider: 'deepseek-account', model: 'deepseek-flash' }), plain.config.model, 'session-1');
+  assert.equal(selections.length, 1);
 });
 
 test('a resumed session in the wrong workspace is replaced without removing its history', async t => {
