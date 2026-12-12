@@ -178,7 +178,7 @@ test('new groups fall back on missing messages, reply in normal workspaces and d
     await drain();
     assert.equal(sent.length, 2);
     assert.equal(sent[0].recipient_name, contactB.username);
-    assert.equal(sent[0].at_user_name, '发送者群昵称');
+    assert.equal(Object.hasOwn(sent[0], 'at_user_name'), false);
     assert.ok(prompts[0].includes('发送者微信昵称：发送者微信昵称'));
     assert.ok(prompts[0].includes('发送者群昵称：发送者群昵称'));
     assert.ok(prompts[0].includes('时间：00:01:40'));
@@ -1013,6 +1013,11 @@ test('settings expose the mode without credentials and reject invalid enum value
   assert.equal(edited.tts.baseUrl, tts.baseUrl);
   assert.equal(edited.tts.enabled, true);
   assert.equal(Object.hasOwn(edited.tts, 'apiKey'), false);
+  // A tab loaded before group replies stopped mentioning the asker still
+  // submits the retired option; saving must succeed and drop it.
+  assert.equal((await request('POST', { reply: { groupMention: true, attachAtInGroup: true } })).code, 200);
+  assert.equal(edited.reply.groupMention, true);
+  assert.equal(Object.hasOwn(edited.reply, 'attachAtInGroup'), false);
 });
 
 test('settings route still honors a legacy requestRejection gate', async t => {

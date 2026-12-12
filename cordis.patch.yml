@@ -173,7 +173,6 @@
           private: true
           groupMention: true
           groupAll: false
-          attachAtInGroup: true
           maxReplyChars: 2000
           workingNoticeMs: 20000
           workingNoticeTexts:

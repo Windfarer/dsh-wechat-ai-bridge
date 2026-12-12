@@ -365,7 +365,7 @@ test('a burst of media can hide the newest picture from the media window; the me
   assert.deepEqual(prompts[0].filter(block => block.type === 'image'), [{ type: 'image', attachment: 'test-image-attachment' }]);
 });
 
-test('runBatch resolves after agent readiness, continues on failure and keeps the group @ name', async t => {
+test('runBatch resolves after agent readiness, continues on failure and sends a plain group reply', async t => {
   for (const fail of [false, true]) await t.test(fail ? 'failed lookup' : 'successful lookup', async () => {
     const calls = [];
     const sent = [];
@@ -395,46 +395,12 @@ test('runBatch resolves after agent readiness, continues on failure and keeps th
     await bridge.runBatch(group, [item({}, true)], bridge.pauseGeneration);
     assert.deepEqual(calls, ['agent-ready', 'lookup', 'prompt']);
     assert.equal(sent.length, 1);
-    assert.equal(sent[0].at_user_name, '测试群昵称');
+    assert.equal(Object.hasOwn(sent[0], 'at_user_name'), false);
     assert.equal(store.data.stats.replies, 1);
     assert.equal(store.data.stats.errors, 0);
     assert.equal(logs.length, fail ? 1 : 0);
     assert.ok(!JSON.stringify(store.data).includes(profile.nick_name));
     assert.ok(!JSON.stringify(store.data).includes(profile.remark));
-  });
-});
-
-test('a failed group @ mention is retried without the mention instead of losing the reply', async t => {
-  for (const scenario of [
-    { name: 'the failed send did not land', landed: false, sends: 2 },
-    { name: 'the failed send landed after all', landed: true, sends: 1 },
-  ]) await t.test(scenario.name, async () => {
-    const sent = [];
-    const { bridge, store } = fixture({
-      async searchContacts() { return { contacts: [profile] }; },
-      async sendText(args) {
-        sent.push(args);
-        return args.at_user_name
-          ? { status: 'failed', completed: false, error: '未找到唯一且精确匹配的 @ 候选' }
-          : { status: 'executed', completed: true };
-      },
-      async recentMessages(username, limit) {
-        assert.equal(username, group.username);
-        assert.equal(limit, 10);
-        return { messages: scenario.landed ? [{ sender_username: 'test-self', text: '测试回复' }] : [] };
-      },
-    });
-    bridge.identityResolved = true;
-    bridge.ensureAgent = async () => ({ sessionId: 'test-session', handle: { agent: {
-      followup() {},
-      async whenIdle() { bridge.lastAssistantText.set('test-session', '测试回复'); },
-    } } });
-    await bridge.runBatch(group, [item({}, true)], bridge.pauseGeneration);
-    assert.equal(sent.length, scenario.sends);
-    assert.equal(sent[0].at_user_name, '测试群昵称');
-    if (scenario.sends === 2) assert.equal(sent[1].at_user_name, undefined);
-    assert.equal(store.data.stats.replies, 1);
-    assert.equal(store.data.stats.errors, 0);
   });
 });
 
