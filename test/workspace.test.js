@@ -179,6 +179,8 @@ test('new groups fall back on missing messages, reply in normal workspaces and d
     assert.equal(sent.length, 2);
     assert.equal(sent[0].recipient_name, contactB.username);
     assert.equal(Object.hasOwn(sent[0], 'at_user_name'), false);
+    assert.equal(sent[0].quote_message, chats[0].last_message.text);
+    assert.equal(Object.hasOwn(sent[1], 'quote_message'), false);
     assert.ok(prompts[0].includes('发送者微信昵称：发送者微信昵称'));
     assert.ok(prompts[0].includes('发送者群昵称：发送者群昵称'));
     assert.ok(prompts[0].includes('时间：00:01:40'));

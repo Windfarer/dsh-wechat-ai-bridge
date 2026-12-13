@@ -322,6 +322,55 @@ test('runBatch attaches recent images for visual group follow-ups and preserves 
   });
 });
 
+test('group media context stays with the senders who triggered the batch', async t => {
+  const now = Math.floor(Date.now() / 1000);
+  const pixelsA = Buffer.from('member A pixels');
+  const pixelsB = Buffer.from('member B pixels');
+  const imageA = item({ type: 3, local_id: 'img-a', create_time: now - 2, text: '',
+    sender_username: 'member-a', sender_display: '甲',
+    image_block: { data: pixelsA.toString('base64'), mimeType: 'image/png' } }).message;
+  const imageB = item({ type: 3, local_id: 'img-b', create_time: now - 1, text: '',
+    sender_username: 'member-b', sender_display: '乙',
+    image_block: { data: pixelsB.toString('base64'), mimeType: 'image/png' } }).message;
+  const saved = [];
+  let prompt = '';
+  const { bridge } = fixture({
+    async searchContacts() { return { contacts: [profile] }; },
+    async recentMedia() { return { messages: [imageA, imageB] }; },
+    async recentMessagesWithMedia() { return { messages: [imageA, imageB] }; },
+    async sendText() { return { status: 'executed', completed: true }; },
+  });
+  bridge.identityResolved = true;
+  // Both members posted a picture; only the asker's own picture may be attached.
+  bridge.rememberImage(group, imageA);
+  bridge.rememberImage(group, imageB);
+  bridge.ctx.attachments = { async saveImages(images) {
+    saved.push(...images);
+    return images.map(() => 'test-image-attachment');
+  } };
+  bridge.ensureAgent = async () => ({ sessionId: 'test-session', acceptsImages: true, handle: { agent: {
+    followup({ content }) { prompt = content[0].text; },
+    async whenIdle() { bridge.lastAssistantText.set('test-session', '测试回复'); },
+  } } });
+  await bridge.runBatch(group, [item({
+    sender_username: 'member-b', sender_display: '乙', create_time: now, text: '@测试机器人 图片里有什么',
+  }, true)], bridge.pauseGeneration);
+  assert.equal(saved.length, 1);
+  assert.deepEqual(Buffer.from(saved[0].data), pixelsB);
+  assert.ok(prompt.includes('来自 乙'));
+});
+
+test('group file context is scoped to the sender of the triggering message', t => {
+  const { bridge } = fixture();
+  const now = Math.floor(Date.now() / 1000);
+  bridge.fileContext.set(group.username, [
+    { localId: 'file-a', createTime: now - 2, name: 'a.txt', filePath: 'a', size: 1, senderUsername: 'member-a' },
+    { localId: 'file-b', createTime: now - 1, name: 'b.txt', filePath: 'b', size: 1, senderUsername: 'member-b' },
+  ]);
+  const batch = [{ message: item({ sender_username: 'member-b', create_time: now }).message, mentioned: true }];
+  assert.deepEqual(bridge.filesForBatch(group, batch).map(file => file.localId), ['file-b']);
+});
+
 test('a burst of media can hide the newest picture from the media window; the message feed recovers it', async () => {
   const now = Math.floor(Date.now() / 1000);
   const data = Buffer.from('newest image pixels');
@@ -396,12 +445,33 @@ test('runBatch resolves after agent readiness, continues on failure and sends a 
     assert.deepEqual(calls, ['agent-ready', 'lookup', 'prompt']);
     assert.equal(sent.length, 1);
     assert.equal(Object.hasOwn(sent[0], 'at_user_name'), false);
+    assert.equal(sent[0].quote_message, '测试消息');
     assert.equal(store.data.stats.replies, 1);
     assert.equal(store.data.stats.errors, 0);
     assert.equal(logs.length, fail ? 1 : 0);
     assert.ok(!JSON.stringify(store.data).includes(profile.nick_name));
     assert.ok(!JSON.stringify(store.data).includes(profile.remark));
   });
+});
+
+test('private replies do not quote the message', async () => {
+  const sent = [];
+  const { bridge } = fixture({
+    async searchContacts() { return { contacts: [profile] }; },
+    async sendText(args) {
+      sent.push(args);
+      return { status: 'executed', completed: true };
+    },
+  });
+  bridge.identityResolved = true;
+  bridge.ensureAgent = async () => ({ sessionId: 'test-session', handle: { agent: {
+    followup() {},
+    async whenIdle() { bridge.lastAssistantText.set('test-session', '测试回复'); },
+  } } });
+  await bridge.runBatch(privateChat, [item({ text: '你好' }, false)], bridge.pauseGeneration);
+  assert.equal(sent.length, 1);
+  assert.equal(Object.hasOwn(sent[0], 'at_user_name'), false);
+  assert.equal(Object.hasOwn(sent[0], 'quote_message'), false);
 });
 
 test('incoming chat images are mirrored into the workspace for sandboxed tools', async () => {
