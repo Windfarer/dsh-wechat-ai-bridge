@@ -454,6 +454,72 @@ test('runBatch resolves after agent readiness, continues on failure and sends a 
   });
 });
 
+test('bare mention detection ignores mention chips and whitespace only', t => {
+  const { bridge } = fixture();
+  const message = (text, at) => ({ type: 1, text, ...(at ? { at } : {}) });
+  assert.equal(bridge.isBareMention(group, message('@Nemu\u2005')), true);
+  assert.equal(bridge.isBareMention(group, message('@Nemu\u2005  ')), true);
+  assert.equal(bridge.isBareMention(group, message('@Nemu\u2005@Other\u2005')), true);
+  assert.equal(bridge.isBareMention(group, message('@Nemu\u2005你好')), false);
+  assert.equal(bridge.isBareMention(group, message('@Nemu\u2005？')), false);
+  assert.equal(bridge.isBareMention(group, message('@Nemu\u2005', [{ username: 'bot', name: 'Nemu' }])), true);
+  assert.equal(bridge.isBareMention(privateChat, message('@Nemu\u2005')), false);
+});
+
+test('a bare group mention pulls recent conversation to infer the request', async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const prompts = [];
+  const reads = [];
+  const { bridge, store } = fixture({
+    async searchContacts() { return { contacts: [profile] }; },
+    async recentMessages(username, limit) {
+      reads.push([username, limit]);
+      return { messages: [
+        item({ local_id: 'm1', sender_username: 'member-a', sender_display: '甲', create_time: now - 30, time: '15:10:00',
+          text: '你为什么不从各家年报里面提取薪酬总额和人数算人均' }).message,
+        item({ local_id: 'm2', sender_username: 'test-self', sender_display: 'Nemu', create_time: now - 15, time: '15:12:00',
+          text: '我看看' }).message,
+        item({ local_id: 'm3', sender_username: 'member-b', sender_display: '乙', create_time: now, time: '15:14:00',
+          text: '@Nemu\u2005' }).message,
+      ] };
+    },
+    async sendText() { return { status: 'executed', completed: true }; },
+  });
+  bridge.identityResolved = true;
+  bridge.state.selfUsername = 'test-self';
+  bridge.ensureAgent = async () => ({ sessionId: 'test-session', handle: { agent: {
+    followup({ content }) { prompts.push(content[0].text); },
+    async whenIdle() { bridge.lastAssistantText.set('test-session', '测试回复'); },
+  } } });
+  const bare = item({ local_id: 'm3', sender_username: 'member-b', sender_display: '乙', create_time: now, text: '@Nemu\u2005' });
+  bare.message.at = [{ username: 'bot', name: 'Nemu' }];
+  await bridge.runBatch(group, [{ message: bare.message, mentioned: true }], bridge.pauseGeneration);
+  assert.deepEqual(reads, [[group.username, 20]]);
+  assert.equal(store.data.stats.errors, 0);
+  assert.equal(prompts.length, 1);
+  assert.ok(prompts[0].includes('只 @ 了你'));
+  assert.ok(prompts[0].includes('15:10:00 甲：你为什么不从各家年报里面提取薪酬总额和人数算人均'));
+  assert.ok(prompts[0].includes('15:12:00 Nemu（你）：我看看'));
+  // The triggering bare mention is shown by the main prompt, not repeated as background.
+  assert.ok(!prompts[0].includes('15:14:00 乙'));
+});
+
+test('a group mention with text does not pull extra context', async () => {
+  let reads = 0;
+  const { bridge } = fixture({
+    async searchContacts() { return { contacts: [profile] }; },
+    async recentMessages() { reads++; return { messages: [] }; },
+    async sendText() { return { status: 'executed', completed: true }; },
+  });
+  bridge.identityResolved = true;
+  bridge.ensureAgent = async () => ({ sessionId: 'test-session', handle: { agent: {
+    followup() {},
+    async whenIdle() { bridge.lastAssistantText.set('test-session', '测试回复'); },
+  } } });
+  await bridge.runBatch(group, [item({ text: '@Nemu\u2005帮我看下这个' }, true)], bridge.pauseGeneration);
+  assert.equal(reads, 0);
+});
+
 test('private replies do not quote the message', async () => {
   const sent = [];
   const { bridge } = fixture({
